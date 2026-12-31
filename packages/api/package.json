@@ -1,0 +1,16 @@
+{
+  "name": "@mytrack/api",
+  "version": "1.0.0",
+  "private": true,
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@mytrack/business-logic": "*",
+    "@mytrack/types": "*",
+    "@mytrack/validation": "*",
+    "@supabase/supabase-js": "^2.100.0"
+  }
+}

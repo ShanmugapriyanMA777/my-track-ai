@@ -1,0 +1,13 @@
+{
+  "name": "@mytrack/business-logic",
+  "version": "1.0.0",
+  "private": true,
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@mytrack/types": "*"
+  }
+}

@@ -1,0 +1,15 @@
+node_modules/
+.next/
+.expo/
+.local-data/
+.env
+.env.local
+.env.*.local
+.taste-skill/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+*.db
+*.db-wal
+*.db-shm

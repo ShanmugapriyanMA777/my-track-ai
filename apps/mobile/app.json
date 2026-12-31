@@ -1,0 +1,33 @@
+{
+  "expo": {
+    "name": "MyTrack AI",
+    "slug": "mytrack-ai",
+    "version": "1.0.0",
+    "scheme": "mytrackai",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "platforms": ["ios", "android"],
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "ai.mytrack.app"
+    },
+    "android": {
+      "package": "ai.mytrack.app",
+      "permissions": [
+        "POST_NOTIFICATIONS"
+      ],
+      "intentFilters": [
+        {
+          "action": "android.intent.action.SEND",
+          "category": ["android.intent.category.DEFAULT"],
+          "data": [{ "mimeType": "text/plain" }]
+        }
+      ]
+    },
+    "plugins": [
+      "expo-router",
+      "expo-notifications",
+      "./plugins/withAndroidWhatsAppIntegration"
+    ]
+  }
+}
