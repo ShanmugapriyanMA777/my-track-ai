@@ -1309,7 +1309,7 @@ export class LocalSqliteRepository {
 
   async syncGmailNotifications(
     userId: string,
-    options?: { fetchImpl?: typeof fetch; maxMessages?: number }
+    options?: { fetchImpl?: typeof fetch; maxMessages?: number; rescan?: boolean }
   ): Promise<GmailSyncResult> {
     this.ensureDefaultIntegrationsAndRules(userId);
     return executeGmailSyncWithAdapter(
@@ -1317,7 +1317,7 @@ export class LocalSqliteRepository {
         getGmailConnection: async () => {
           const row = this.db
             .prepare(
-              `SELECT id, status, encrypted_access_token, encrypted_refresh_token, token_expires_at
+              `SELECT id, status, encrypted_access_token, encrypted_refresh_token, token_expires_at, config
                FROM integration_connections
                WHERE user_id = ? AND provider = 'gmail' AND sub_mode = 'standard'`
             )
@@ -1399,6 +1399,31 @@ export class LocalSqliteRepository {
       .run(nowIso(), userId, provider).changes;
     this.recordAudit(userId, 'user', 'integration.disconnected', 'integration', provider);
     return ch > 0;
+  }
+
+  updateGmailTrackingConfig(
+    userId: string,
+    params: { trackedSenders: string[]; trackAllRecent: boolean }
+  ): IntegrationConnection | null {
+    this.ensureDefaultIntegrationsAndRules(userId);
+    const cleaned = [
+      ...new Set(
+        params.trackedSenders
+          .map((s) => s.trim().toLowerCase())
+          .filter((s) => s.length >= 3 && s.length <= 140)
+          .slice(0, 30)
+      ),
+    ];
+    const current = this.listIntegrations(userId).connections.find((c) => c.provider === 'gmail');
+    const nextConfig = {
+      ...(current?.config || {}),
+      tracked_senders: cleaned,
+      track_all_recent: Boolean(params.trackAllRecent),
+    };
+    this.db
+      .prepare(`UPDATE integration_connections SET config = ?, updated_at = ? WHERE user_id = ? AND provider = 'gmail' AND sub_mode = 'standard'`)
+      .run(JSON.stringify(nextConfig), nowIso(), userId);
+    return this.listIntegrations(userId).connections.find((c) => c.provider === 'gmail') ?? null;
   }
 
   toggleAutomationRule(userId: string, ruleId: string, enabled: boolean): boolean {

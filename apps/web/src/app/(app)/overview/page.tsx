@@ -57,6 +57,18 @@ export default function OverviewPage() {
 
   useEffect(() => {
     loadDashboard();
+    fetch('/api/integrations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'auto_sync_if_stale' }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((res) => {
+        if (res?.synced && res?.result?.itemsCreated > 0) {
+          void loadDashboard();
+        }
+      })
+      .catch(() => {});
   }, []);
 
   useEffect(() => {

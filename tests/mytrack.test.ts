@@ -496,7 +496,7 @@ describe('MyTrack AI — Rule-Based Automation, Security, Isolation & Integratio
     expect(second.itemsCreated).toBe(0);
     expect(second.nextHistoryId).toBe('9005');
 
-    // Pure parser sanity check
+    // Pure parser sanity check + watched sender tracking mail ID check
     const parsedNoise = parseGmailMessagePayload({
       id: 'm-noise',
       payload: {
@@ -506,6 +506,15 @@ describe('MyTrack AI — Rule-Based Automation, Security, Isolation & Integratio
       },
     });
     expect(isRelevantGmailNotification({ ...parsedNoise, labelIds: ['CATEGORY_PROMOTIONS'] })).toBe(false);
+
+    // Custom tracked sender email ID matches even without default keywords, and rescan=true bypasses history cursor
+    repo.updateGmailTrackingConfig(user.user.id, {
+      trackedSenders: ['deals@store.example'],
+      trackAllRecent: false,
+    });
+    const rescan = await repo.syncGmailNotifications(user.user.id, { fetchImpl: mockFetch, rescan: true });
+    expect(rescan.itemsCreated).toBe(1);
+    expect(historyCalls).toBe(1); // still 1 because rescan used messages.list instead of history.list
   });
 
   it('parses spoken voice-to-text transcripts deterministically into tasks, reminders, and inbox drafts', () => {

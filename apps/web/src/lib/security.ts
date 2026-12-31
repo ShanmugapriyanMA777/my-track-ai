@@ -2,6 +2,24 @@ import type { NextRequest } from 'next/server';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+export function getRequestOrigin(req: NextRequest): string {
+  const forwardedProto = req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim();
+  const forwardedHost = req.headers.get('x-forwarded-host')?.split(',')[0]?.trim() || req.headers.get('host');
+  if (forwardedHost) {
+    return `${forwardedProto || req.nextUrl.protocol.replace(':', '') || 'https'}://${forwardedHost}`;
+  }
+  return process.env.NEXT_PUBLIC_APP_URL || req.nextUrl.origin;
+}
+
+export function resolveGoogleRedirectUri(req: NextRequest): string {
+  const origin = getRequestOrigin(req);
+  const configured = process.env.GOOGLE_REDIRECT_URI;
+  if (configured && !(process.env.VERCEL && configured.includes('localhost'))) {
+    return configured;
+  }
+  return `${origin}/api/integrations/google/callback`;
+}
+
 export function getClientIp(req: NextRequest): string {
   const forwarded = req.headers.get('x-forwarded-for');
   if (forwarded) {

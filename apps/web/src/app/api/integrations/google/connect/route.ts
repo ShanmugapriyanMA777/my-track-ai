@@ -2,18 +2,20 @@ import { randomBytes } from 'node:crypto';
 import { cookies } from 'next/headers';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireApiAuth } from '@/lib/api-auth';
+import { getRequestOrigin, resolveGoogleRedirectUri } from '@/lib/security';
 import { isSecureCookieContext } from '@/lib/server-context';
 
 export async function GET(req: NextRequest) {
+  const origin = getRequestOrigin(req);
   const auth = await requireApiAuth(req);
-  if (!auth.ok) return NextResponse.redirect(new URL('/auth/login', req.url));
+  if (!auth.ok) return NextResponse.redirect(new URL('/auth/login', origin));
 
   const clientId = process.env.GOOGLE_CLIENT_ID;
-  const redirectUri = process.env.GOOGLE_REDIRECT_URI || `${new URL(req.url).origin}/api/integrations/google/callback`;
+  const redirectUri = resolveGoogleRedirectUri(req);
   const scopeType = req.nextUrl.searchParams.get('service') === 'google_calendar' ? 'google_calendar' : 'gmail';
 
   if (!clientId || !process.env.GOOGLE_CLIENT_SECRET) {
-    return NextResponse.redirect(new URL(`/integrations?error=missing_google_oauth_env&provider=${scopeType}`, req.url));
+    return NextResponse.redirect(new URL(`/integrations?error=missing_google_oauth_env&provider=${scopeType}`, origin));
   }
 
   const state = randomBytes(24).toString('hex');

@@ -55,32 +55,84 @@ const PROVIDER_META: Record<
 export default function IntegrationsPage() {
   const [data, setData] = useState<IntegrationsPayload | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
+  const [syncingProvider, setSyncingProvider] = useState<IntegrationProvider | null>(null);
+  const [trackedSendersText, setTrackedSendersText] = useState('');
+  const [trackAllRecent, setTrackAllRecent] = useState(false);
+  const [savingTracking, setSavingTracking] = useState(false);
 
   async function load() {
     const res = await fetch('/api/integrations');
-    if (res.ok) setData(await res.json());
+    if (res.ok) {
+      const json = (await res.json()) as IntegrationsPayload;
+      setData(json);
+      const gmail = json.connections.find((c) => c.provider === 'gmail');
+      const cfg = (gmail?.config || {}) as { tracked_senders?: string[]; track_all_recent?: boolean };
+      if (Array.isArray(cfg.tracked_senders)) {
+        setTrackedSendersText(cfg.tracked_senders.join(', '));
+      }
+      setTrackAllRecent(Boolean(cfg.track_all_recent));
+    }
   }
 
   useEffect(() => {
     load();
     const sp = new URLSearchParams(window.location.search);
     if (sp.get('error')) {
-      setBanner(`Integration notice: ${sp.get('error')?.replace(/_/g, ' ')}. Configure OAuth credentials in .env.local to enable live authorization.`);
+      const detail = sp.get('detail') ? ` (${sp.get('detail')})` : '';
+      setBanner(`Integration notice: ${sp.get('error')?.replace(/_/g, ' ')}${detail}.`);
     } else if (sp.get('connected')) {
-      setBanner(`Authorized ${sp.get('connected')} successfully.`);
+      const prov = sp.get('connected');
+      const synced = sp.get('synced');
+      const checked = sp.get('checked');
+      const syncErr = sp.get('sync_error');
+      if (syncErr) {
+        setBanner(`Authorized ${prov}, initial sync error: ${syncErr}`);
+      } else if (synced !== null) {
+        setBanner(`Connected ${prov} and scanned ${checked || '0'} recent message(s) (${synced} queued in Communication Inbox).`);
+      } else {
+        setBanner(`Authorized ${prov} successfully.`);
+      }
     }
   }, []);
 
-  async function triggerSync(provider: IntegrationProvider) {
+  async function triggerSync(provider: IntegrationProvider, rescan = false) {
     setBanner(null);
-    const res = await fetch('/api/integrations', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'sync_now', provider }),
-    });
-    const json = await res.json();
-    setBanner(json.error || json.message || 'Sync checked.');
-    await load();
+    setSyncingProvider(provider);
+    try {
+      const res = await fetch('/api/integrations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'sync_now', provider, rescan }),
+      });
+      const json = await res.json();
+      setBanner(json.error || json.message || 'Sync checked.');
+      await load();
+    } finally {
+      setSyncingProvider(null);
+    }
+  }
+
+  async function saveGmailTrackingRules(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingTracking(true);
+    setBanner(null);
+    try {
+      const res = await fetch('/api/integrations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'update_gmail_tracking',
+          trackedSenders: trackedSendersText,
+          trackAllRecent,
+        }),
+      });
+      if (res.ok) {
+        setBanner('Saved Gmail tracking preferences. Running fresh scan...');
+        await triggerSync('gmail', true);
+      }
+    } finally {
+      setSavingTracking(false);
+    }
   }
 
   async function disconnect(provider: IntegrationProvider) {
@@ -139,7 +191,11 @@ export default function IntegrationsPage() {
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <h2 className="text-[16px] font-semibold">{meta.title}</h2>
-                    <div className="text-[12px] text-[#5f6368]">{conn.account_email || conn.account_name || 'No external account authorized'}</div>
+                    <div className="text-[12px] text-[#5f6368]">
+                      {conn.account_email
+                        ? `${conn.provider === 'gmail' ? 'Tracking mail ID: ' : ''}${conn.account_email}`
+                        : conn.account_name || 'No external account authorized'}
+                    </div>
                   </div>
                   <span
                     className={`mt-pill ${
@@ -181,9 +237,24 @@ export default function IntegrationsPage() {
                       Import / Share
                     </Link>
                   )}
-                  <button type="button" onClick={() => triggerSync(conn.provider)} className="mt-btn h-8 text-[12px]">
-                    Sync Now
+                  <button
+                    type="button"
+                    disabled={syncingProvider === conn.provider}
+                    onClick={() => triggerSync(conn.provider, false)}
+                    className="mt-btn h-8 text-[12px]"
+                  >
+                    {syncingProvider === conn.provider ? 'Syncing...' : 'Sync Now'}
                   </button>
+                  {conn.provider === 'gmail' && conn.status === 'connected' && (
+                    <button
+                      type="button"
+                      disabled={syncingProvider === 'gmail'}
+                      onClick={() => triggerSync('gmail', true)}
+                      className="mt-btn h-8 text-[12px]"
+                    >
+                      Rescan 30d
+                    </button>
+                  )}
                   {conn.status === 'connected' && (
                     <button type="button" onClick={() => disconnect(conn.provider)} className="mt-btn h-8 text-[12px] text-[#c4242a]">
                       Disconnect
@@ -220,6 +291,45 @@ export default function IntegrationsPage() {
           </div>
         </section>
       </div>
+
+      {/* Gmail Tracked Sender Mail IDs & Filters */}
+      <section className="mt-panel space-y-3">
+        <div>
+          <h2 className="text-[16px] font-semibold">Gmail Email Tracking Settings</h2>
+          <p className="text-[13px] text-[#5f6368]">
+            By default, MyTrack scans your connected Gmail account for hackathons, Unstop, jobs, exams, projects, and deadlines.
+            Add specific sender email IDs or domains below to track every email from those senders automatically.
+          </p>
+        </div>
+        <form onSubmit={saveGmailTrackingRules} className="grid gap-3 sm:grid-cols-12 items-end">
+          <div className="sm:col-span-7 space-y-1">
+            <label htmlFor="tracked-senders" className="text-[12px] font-medium text-[#5f6368]">
+              Always track sender email IDs or domains (comma-separated)
+            </label>
+            <input
+              id="tracked-senders"
+              value={trackedSendersText}
+              onChange={(e) => setTrackedSendersText(e.target.value)}
+              placeholder="noreply@unstop.com, placements@college.edu, mentor@company.com"
+              className="mt-input"
+            />
+          </div>
+          <label className="sm:col-span-3 flex items-center gap-2 text-[13px] text-[#0a0a0a] h-10">
+            <input
+              type="checkbox"
+              checked={trackAllRecent}
+              onChange={(e) => setTrackAllRecent(e.target.checked)}
+              className="h-4 w-4 accent-[#141414]"
+            />
+            <span>Track all non-spam emails</span>
+          </label>
+          <div className="sm:col-span-2">
+            <button type="submit" disabled={savingTracking} className="mt-btn primary w-full">
+              {savingTracking ? 'Saving...' : 'Save & Rescan'}
+            </button>
+          </div>
+        </form>
+      </section>
 
       {/* Automation Rules & Sync History */}
       <div className="grid gap-4 lg:grid-cols-12 items-start">

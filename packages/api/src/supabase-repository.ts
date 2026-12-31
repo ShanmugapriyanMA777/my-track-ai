@@ -1386,24 +1386,28 @@ export class SupabaseUserRepository {
   ): Promise<IntegrationConnection | null> {
     await this.ensureDefaultIntegrationsAndRules(userId);
     const subMode = params.subMode || 'standard';
-    const { data } = await this.supabase
+    const { data, error } = await this.supabase
       .from('integration_connections')
-      .update({
-        status: 'connected',
-        account_email: params.accountEmail ?? null,
-        account_name: params.accountName ?? null,
-        external_account_id: params.externalAccountId ?? null,
-        encrypted_access_token: encryptSecret(params.accessToken),
-        encrypted_refresh_token: params.refreshToken ? encryptSecret(params.refreshToken) : null,
-        token_expires_at: params.expiresAt ?? null,
-        scopes: params.scopes,
-        last_error: null,
-      })
-      .eq('user_id', userId)
-      .eq('provider', params.provider)
-      .eq('sub_mode', subMode)
+      .upsert(
+        {
+          user_id: userId,
+          provider: params.provider,
+          sub_mode: subMode,
+          status: 'connected',
+          account_email: params.accountEmail ?? null,
+          account_name: params.accountName ?? null,
+          external_account_id: params.externalAccountId ?? null,
+          encrypted_access_token: encryptSecret(params.accessToken),
+          encrypted_refresh_token: params.refreshToken ? encryptSecret(params.refreshToken) : null,
+          token_expires_at: params.expiresAt ?? null,
+          scopes: params.scopes,
+          last_error: null,
+        },
+        { onConflict: 'user_id,provider,sub_mode' }
+      )
       .select('id, user_id, provider, sub_mode, status, account_email, account_name, external_account_id, scopes, last_synced_at, last_error, config, created_at, updated_at')
       .maybeSingle();
+    if (error) throw new Error(`Failed to persist verified ${params.provider} connection: ${error.message}`);
     await this.recordAudit(userId, 'user', 'integration.connected', 'integration', params.provider, { scopes: params.scopes });
     return (data as IntegrationConnection) || null;
   }
@@ -1434,7 +1438,7 @@ export class SupabaseUserRepository {
 
   async syncGmailNotifications(
     userId: string,
-    options?: { fetchImpl?: typeof fetch; maxMessages?: number }
+    options?: { fetchImpl?: typeof fetch; maxMessages?: number; rescan?: boolean }
   ): Promise<GmailSyncResult> {
     await this.ensureDefaultIntegrationsAndRules(userId);
     return executeGmailSyncWithAdapter(
@@ -1442,7 +1446,7 @@ export class SupabaseUserRepository {
         getGmailConnection: async () => {
           const { data } = await this.supabase
             .from('integration_connections')
-            .select('id, status, encrypted_access_token, encrypted_refresh_token, token_expires_at')
+            .select('id, status, encrypted_access_token, encrypted_refresh_token, token_expires_at, config')
             .eq('user_id', userId)
             .eq('provider', 'gmail')
             .eq('sub_mode', 'standard')
@@ -1543,6 +1547,43 @@ export class SupabaseUserRepository {
     return Boolean(data && data.length > 0);
   }
 
+  async updateGmailTrackingConfig(
+    userId: string,
+    params: { trackedSenders: string[]; trackAllRecent: boolean }
+  ): Promise<IntegrationConnection | null> {
+    await this.ensureDefaultIntegrationsAndRules(userId);
+    const cleaned = [
+      ...new Set(
+        params.trackedSenders
+          .map((s) => s.trim().toLowerCase())
+          .filter((s) => s.length >= 3 && s.length <= 140)
+          .slice(0, 30)
+      ),
+    ];
+    const { data: existing } = await this.supabase
+      .from('integration_connections')
+      .select('config')
+      .eq('user_id', userId)
+      .eq('provider', 'gmail')
+      .eq('sub_mode', 'standard')
+      .maybeSingle();
+    const prevConfig = (existing?.config as Record<string, unknown> | null) || {};
+    const nextConfig = {
+      ...prevConfig,
+      tracked_senders: cleaned,
+      track_all_recent: Boolean(params.trackAllRecent),
+    };
+    const { data } = await this.supabase
+      .from('integration_connections')
+      .update({ config: nextConfig })
+      .eq('user_id', userId)
+      .eq('provider', 'gmail')
+      .eq('sub_mode', 'standard')
+      .select('id, user_id, provider, sub_mode, status, account_email, account_name, external_account_id, scopes, last_synced_at, last_error, config, created_at, updated_at')
+      .maybeSingle();
+    return (data as IntegrationConnection) || null;
+  }
+
   async toggleAutomationRule(userId: string, ruleId: string, enabled: boolean): Promise<boolean> {
     const { data } = await this.supabase
       .from('automation_rules')
@@ -1608,14 +1649,18 @@ export class SupabaseUserRepository {
       receivedDateIso: receivedAt,
     });
 
-    const { data: dup } = await this.supabase
-      .from('imported_messages')
-      .select('id')
-      .eq('user_id', userId)
-      .or(`dedup_hash.eq.${dedupHash},and(provider.eq.${input.provider},external_id.eq.${externalId})`)
-      .maybeSingle();
+    const [{ data: dupHash }, { data: dupExt }] = await Promise.all([
+      this.supabase.from('imported_messages').select('id').eq('user_id', userId).eq('dedup_hash', dedupHash).maybeSingle(),
+      this.supabase
+        .from('imported_messages')
+        .select('id')
+        .eq('user_id', userId)
+        .eq('provider', input.provider)
+        .eq('external_id', externalId)
+        .maybeSingle(),
+    ]);
 
-    if (dup) return { duplicate: true, conflictDetected: false };
+    if (dupHash || dupExt) return { duplicate: true, conflictDetected: false };
 
     const intel = extractStructuredMessageData({
       provider: input.provider,

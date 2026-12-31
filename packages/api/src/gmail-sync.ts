@@ -44,12 +44,18 @@ export interface GmailSyncResult {
   message: string;
 }
 
+export interface GmailTrackingConfig {
+  trackedSenders: string[];
+  trackAllRecent: boolean;
+}
+
 export interface StoredIntegrationSecretRow {
   id: string;
   status: IntegrationConnection['status'];
   encrypted_access_token: string | null;
   encrypted_refresh_token: string | null;
   token_expires_at: string | null;
+  config?: unknown;
 }
 
 export interface GmailSyncStorageAdapter {
@@ -80,9 +86,44 @@ export interface GmailSyncStorageAdapter {
 }
 
 const RELEVANCE_REGEX =
-  /\b(unstop|hackathon|devpost|devfolio|mlh|shortlist(?:ed)?|finalist|winner|submission|round\s*\d|internship|interview|job|assessment|coding test|offer letter|recruiter|exam|midterm|semester|assignment|syllabus|university|college|github|pull request|milestone|deadline|registration confirmed|registered)\b/i;
+  /\b(unstop|hackathon\w*|devpost|devfolio|mlh|kaggle|hackerearth|codechef|codeforces|competition\w*|challenge\w*|shortlist\w*|finalist|selected|winner|submit\w*|submission\w*|round\s*\d|register\w*|registrat\w*|intern\b|interns\b|internship\w*|interview\w*|job\b|jobs\b|assessment\w*|coding test|offer\s*(?:letter)?|recruit\w*|hiring|career\w*|application|exam\b|exams\b|examination\w*|midterm|semester|assignment\w*|syllabus|university|universities|college\w*|course\b|courses\b|coursework|certificate\w*|certification\w*|github|pull request|milestone\w*|deploy\w*|project\b|projects\b|deadline\w*|due\s+(?:date|by|on)|schedule\w*|meeting|calendar|confirmation\w*|confirmed\b|invitation\w*|invited\b|reminder\w*|workshop|webinar|event\b)\b/i;
 
-const NOISE_SENDER_REGEX = /\b(unsubscribe|promotional|newsletter|digest|marketing|sale|discount|offers)\b/i;
+const NOISE_SENDER_REGEX = /\b(unsubscribe|promotional|newsletter|digest|marketing|sale|discount|offers|deal of the day|clearance)\b/i;
+
+export function parseGmailTrackingConfig(rawConfig: unknown): GmailTrackingConfig {
+  let obj: Record<string, unknown> = {};
+  if (typeof rawConfig === 'string') {
+    try {
+      obj = JSON.parse(rawConfig) as Record<string, unknown>;
+    } catch {
+      obj = {};
+    }
+  } else if (rawConfig && typeof rawConfig === 'object') {
+    obj = rawConfig as Record<string, unknown>;
+  }
+
+  const senders = Array.isArray(obj.tracked_senders)
+    ? obj.tracked_senders
+        .map((s) => String(s).trim().toLowerCase())
+        .filter((s) => s.length >= 3 && s.length <= 140)
+        .slice(0, 30)
+    : [];
+
+  return {
+    trackedSenders: [...new Set(senders)],
+    trackAllRecent: Boolean(obj.track_all_recent),
+  };
+}
+
+function compareHistoryIds(a: string, b: string): number {
+  try {
+    const ba = BigInt(a);
+    const bb = BigInt(b);
+    return ba > bb ? 1 : ba < bb ? -1 : 0;
+  } catch {
+    return a.localeCompare(b);
+  }
+}
 
 function decodeBase64Url(encoded: string): string {
   try {
@@ -190,14 +231,29 @@ export function isRelevantGmailNotification(input: {
   subject: string;
   bodyText: string;
   labelIds?: string[];
+  trackedSenders?: string[];
+  trackAllRecent?: boolean;
 }): boolean {
   if (input.labelIds?.includes('SPAM') || input.labelIds?.includes('TRASH')) {
     return false;
   }
-  const combined = `${input.senderName}\n${input.senderHandle || ''}\n${input.subject}\n${input.bodyText.slice(0, 1200)}`;
+
+  const handleLower = (input.senderHandle || '').toLowerCase();
+  const senderLower = input.senderName.toLowerCase();
+  if (input.trackedSenders && input.trackedSenders.length > 0) {
+    const matchedWatched = input.trackedSenders.some((entry) => {
+      const needle = entry.trim().toLowerCase();
+      if (!needle) return false;
+      return (handleLower && handleLower.includes(needle)) || senderLower.includes(needle);
+    });
+    if (matchedWatched) return true;
+  }
+
+  const combined = `${input.senderName}\n${input.senderHandle || ''}\n${input.subject}\n${input.bodyText.slice(0, 1500)}`;
   if (RELEVANCE_REGEX.test(combined)) return true;
-  if (input.labelIds?.includes('CATEGORY_PROMOTIONS') && NOISE_SENDER_REGEX.test(combined)) {
-    return false;
+
+  if (input.trackAllRecent && !(input.labelIds?.includes('CATEGORY_PROMOTIONS') && NOISE_SENDER_REGEX.test(combined))) {
+    return true;
   }
   return false;
 }
@@ -223,7 +279,11 @@ export async function refreshGoogleOAuthToken(params: {
   if (!resp.ok) {
     const errText = await resp.text().catch(() => '');
     const revoked = resp.status === 400 && /invalid_grant|revoked/i.test(errText);
-    const err = new Error(revoked ? 'Google OAuth refresh token was revoked or expired. Reconnect Gmail OAuth.' : `Google token refresh failed (${resp.status}).`);
+    const err = new Error(
+      revoked
+        ? 'Google OAuth refresh token was revoked or expired. Reconnect Gmail OAuth.'
+        : `Google token refresh failed (${resp.status}).`
+    );
     (err as Error & { permissionExpired?: boolean }).permissionExpired = revoked || resp.status === 401;
     throw err;
   }
@@ -243,6 +303,9 @@ export async function fetchGmailMessagesIncremental(params: {
   accessToken: string;
   historyCursor: string | null;
   maxMessages?: number;
+  rescan?: boolean;
+  trackedSenders?: string[];
+  trackAllRecent?: boolean;
   fetchImpl?: typeof fetch;
 }): Promise<{
   relevantItems: ParsedGmailMessage[];
@@ -251,13 +314,13 @@ export async function fetchGmailMessagesIncremental(params: {
 }> {
   const fetchFn = params.fetchImpl ?? fetch;
   const headers = { Authorization: `Bearer ${params.accessToken}` };
-  const maxMessages = params.maxMessages ?? 20;
+  const maxMessages = params.maxMessages ?? 30;
 
   let nextHistoryId: string | null = params.historyCursor;
   const messageIds = new Set<string>();
   let usedHistory = false;
 
-  if (params.historyCursor) {
+  if (params.historyCursor && !params.rescan) {
     const histUrl = `https://gmail.googleapis.com/gmail/v1/users/me/history?startHistoryId=${encodeURIComponent(params.historyCursor)}&historyTypes=messageAdded&maxResults=50`;
     const histResp = await fetchFn(histUrl, { headers });
     if (histResp.status === 401) {
@@ -278,12 +341,12 @@ export async function fetchGmailMessagesIncremental(params: {
         }
       }
     }
-    // 404 from history means cursor is stale -> fall through to query search below
   }
 
   if (!usedHistory) {
-    const query =
-      'in:inbox -in:chats (unstop OR hackathon OR devfolio OR devpost OR shortlist OR finalist OR submission OR deadline OR internship OR interview OR assessment OR assignment OR exam OR github)';
+    // Broad 30-day scan across Inbox & Updates without fragile search token exclusions;
+    // isRelevantGmailNotification applies deterministic filtering and watched-sender matching cleanly.
+    const query = '-in:chats -in:spam -in:trash newer_than:30d';
     const listUrl = `https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=${maxMessages}&q=${encodeURIComponent(query)}`;
     const listResp = await fetchFn(listUrl, { headers });
     if (!listResp.ok) {
@@ -316,7 +379,7 @@ export async function fetchGmailMessagesIncremental(params: {
     fetchedCount += 1;
     const rawMsg = (await msgResp.json()) as GmailApiMessage;
     const parsed = parseGmailMessagePayload(rawMsg);
-    if (rawMsg.historyId && (!nextHistoryId || Number(rawMsg.historyId) > Number(nextHistoryId))) {
+    if (rawMsg.historyId && (!nextHistoryId || compareHistoryIds(rawMsg.historyId, nextHistoryId) > 0)) {
       nextHistoryId = rawMsg.historyId;
     }
     if (
@@ -326,6 +389,8 @@ export async function fetchGmailMessagesIncremental(params: {
         subject: parsed.subject,
         bodyText: parsed.bodyText,
         labelIds: rawMsg.labelIds,
+        trackedSenders: params.trackedSenders,
+        trackAllRecent: params.trackAllRecent,
       })
     ) {
       relevantItems.push(parsed);
@@ -337,15 +402,17 @@ export async function fetchGmailMessagesIncremental(params: {
 
 export async function executeGmailSyncWithAdapter(
   adapter: GmailSyncStorageAdapter,
-  options?: { fetchImpl?: typeof fetch; maxMessages?: number }
+  options?: { fetchImpl?: typeof fetch; maxMessages?: number; rescan?: boolean }
 ): Promise<GmailSyncResult> {
   const startedAt = new Date().toISOString();
   const conn = await adapter.getGmailConnection();
   if (!conn || conn.status !== 'connected' || !conn.encrypted_access_token) {
-    const msg = 'gmail is not connected with verified OAuth credentials. Configure environment keys and authorize access first.';
+    const msg = 'gmail is not connected with verified OAuth credentials. Connect Gmail OAuth first.';
     await adapter.recordSyncFailure(msg);
     throw new Error(msg);
   }
+
+  const trackingCfg = parseGmailTrackingConfig(conn.config);
 
   let accessToken = decryptSecret(conn.encrypted_access_token);
   if (!accessToken) {
@@ -364,7 +431,7 @@ export async function executeGmailSyncWithAdapter(
     const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
     const refreshToken = conn.encrypted_refresh_token ? decryptSecret(conn.encrypted_refresh_token) : null;
     if (!clientId || !clientSecret || !refreshToken) {
-      const msg = 'Gmail OAuth access expired and no valid refresh token/client credentials exist. Reconnect Gmail OAuth.';
+      const msg = 'Gmail OAuth access expired and no valid refresh token exists. Reconnect Gmail OAuth.';
       await adapter.markPermissionExpired(msg);
       throw new Error(msg);
     }
@@ -398,7 +465,10 @@ export async function executeGmailSyncWithAdapter(
     synced = await fetchGmailMessagesIncremental({
       accessToken,
       historyCursor: cursor,
-      maxMessages: options?.maxMessages ?? 20,
+      maxMessages: options?.maxMessages ?? 30,
+      rescan: options?.rescan,
+      trackedSenders: trackingCfg.trackedSenders,
+      trackAllRecent: trackingCfg.trackAllRecent,
       fetchImpl: options?.fetchImpl,
     });
   } catch (err) {
@@ -407,7 +477,10 @@ export async function executeGmailSyncWithAdapter(
       synced = await fetchGmailMessagesIncremental({
         accessToken,
         historyCursor: cursor,
-        maxMessages: options?.maxMessages ?? 20,
+        maxMessages: options?.maxMessages ?? 30,
+        rescan: options?.rescan,
+        trackedSenders: trackingCfg.trackedSenders,
+        trackAllRecent: trackingCfg.trackAllRecent,
         fetchImpl: options?.fetchImpl,
       });
     } else {
@@ -458,7 +531,7 @@ export async function executeGmailSyncWithAdapter(
       itemsCreated > 0
         ? `Synced ${itemsCreated} relevant Gmail message(s) into Communication Inbox for review.`
         : synced.fetchedCount > 0
-          ? `Checked ${synced.fetchedCount} Gmail message(s); no new relevant notifications found.`
-          : 'Gmail up to date — no new messages since last sync.',
+          ? `Checked ${synced.fetchedCount} Gmail message(s); ${duplicatesSkipped} already tracked.`
+          : 'Gmail up to date. No new matching messages in the last sync window.',
   };
 }

@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { formatInUserTimezone, formatRelativeTime } from '@mytrack/business-logic';
 import type { AutomationApproval, ImportedMessage, InboxCategory, InboxProvider, SuggestedActionType } from '@mytrack/types';
 import { VoiceInputButton } from '@/components/VoiceInputButton';
@@ -36,6 +37,12 @@ export default function CommunicationInboxPage() {
   const [editTitle, setEditTitle] = useState('');
   const [editAction, setEditAction] = useState<SuggestedActionType>('create_task');
   const [editingApproval, setEditingApproval] = useState(false);
+  const [gmailStatus, setGmailStatus] = useState<{
+    status: string;
+    accountEmail: string | null;
+    lastSyncedAt: string | null;
+  } | null>(null);
+  const [syncingGmail, setSyncingGmail] = useState(false);
 
   async function load(activeFilter = filter) {
     setLoading(true);
@@ -60,6 +67,61 @@ export default function CommunicationInboxPage() {
   useEffect(() => {
     load(filter);
   }, [filter]);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/integrations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'auto_sync_if_stale' }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((res) => {
+        if (!active || !res) return;
+        if (res.connection) {
+          setGmailStatus({
+            status: res.connection.status,
+            accountEmail: res.connection.account_email ?? null,
+            lastSyncedAt: res.connection.last_synced_at ?? null,
+          });
+        }
+        if (res.synced && res.result?.itemsCreated > 0) {
+          setStatusFeedback(res.result.message);
+          void load(filter);
+        } else if (res.reason === 'error' && res.error) {
+          setStatusFeedback(`Gmail sync notice: ${res.error}`);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function syncGmailNow(rescan = false) {
+    setSyncingGmail(true);
+    setStatusFeedback(null);
+    try {
+      const res = await fetch('/api/integrations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'sync_now', provider: 'gmail', rescan }),
+      });
+      const json = await res.json();
+      setStatusFeedback(json.error || json.message || 'Gmail check finished.');
+      await load(filter);
+      const intRes = await fetch('/api/integrations');
+      if (intRes.ok) {
+        const intData = await intRes.json();
+        const g = (intData.connections || []).find((c: { provider: string }) => c.provider === 'gmail');
+        if (g) {
+          setGmailStatus({ status: g.status, accountEmail: g.account_email ?? null, lastSyncedAt: g.last_synced_at ?? null });
+        }
+      }
+    } finally {
+      setSyncingGmail(false);
+    }
+  }
 
   const selectedMessage = messages.find((m) => m.id === selectedMsgId) || messages[0] || null;
   const linkedApproval = selectedMessage
@@ -181,6 +243,38 @@ export default function CommunicationInboxPage() {
           {statusFeedback}
         </div>
       )}
+
+      <div className="mt-panel py-2.5 px-4 flex flex-wrap items-center justify-between gap-3 text-[13px]">
+        <div className="text-[#5f6368]">
+          {gmailStatus?.status === 'connected' ? (
+            <>
+              Tracking Gmail ID: <span className="font-medium text-[#0a0a0a]">{gmailStatus.accountEmail || 'Connected'}</span>
+              {' · '}
+              <span className="num">
+                Last sync: {gmailStatus.lastSyncedAt ? formatRelativeTime(gmailStatus.lastSyncedAt) : 'Pending'}
+              </span>
+            </>
+          ) : (
+            <>Gmail tracking is not active yet. Connect your Gmail ID or paste emails manually below.</>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {gmailStatus?.status === 'connected' ? (
+            <>
+              <button type="button" onClick={() => syncGmailNow(false)} disabled={syncingGmail} className="mt-btn h-8 text-[12px]">
+                {syncingGmail ? 'Syncing...' : 'Sync Gmail Now'}
+              </button>
+              <button type="button" onClick={() => syncGmailNow(true)} disabled={syncingGmail} className="mt-btn h-8 text-[12px]">
+                Rescan 30d
+              </button>
+            </>
+          ) : (
+            <Link href="/integrations" className="mt-btn h-8 text-[12px]">
+              Connect Gmail ID
+            </Link>
+          )}
+        </div>
+      </div>
 
       {showImport && (
         <form onSubmit={ingestMessage} className="mt-panel grid gap-3 sm:grid-cols-12">
