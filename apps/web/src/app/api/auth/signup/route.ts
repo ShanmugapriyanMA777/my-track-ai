@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { signUpSchema } from '@mytrack/validation';
 import { isSupabaseConfigured, signSessionToken, SupabaseUserRepository } from '@mytrack/api';
-import { getLocalRepo, getSupabaseServerClient, setLocalSessionCookie } from '@/lib/server-context';
+import { getLocalRepo, getSupabaseServerClient, isServerlessRuntime, setLocalSessionCookie } from '@/lib/server-context';
 import { checkRateLimit } from '@/lib/rate-limit';
 import { getClientIp, parseBoundedJson, verifySameOriginRequest } from '@/lib/security';
 
@@ -32,7 +32,11 @@ export async function POST(req: NextRequest) {
 
     if (isSupabaseConfigured()) {
       const supabase = await getSupabaseServerClient();
-      const origin = process.env.NEXT_PUBLIC_APP_URL || new URL(req.url).origin;
+      const forwardedProto = req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim();
+      const forwardedHost = req.headers.get('x-forwarded-host') || req.headers.get('host');
+      const origin =
+        process.env.NEXT_PUBLIC_APP_URL ||
+        (forwardedHost ? `${forwardedProto || 'https'}://${forwardedHost}` : req.nextUrl.origin);
       const { data, error } = await supabase.auth.signUp({
         email: parsed.data.email,
         password: parsed.data.password,
@@ -59,6 +63,16 @@ export async function POST(req: NextRequest) {
           needsEmailConfirmation: Boolean(data.user && !data.session),
         },
         { status: 201 }
+      );
+    }
+
+    if (isServerlessRuntime() && !process.env.MYTRACK_LOCAL_DB_PATH) {
+      return NextResponse.json(
+        {
+          error:
+            'Supabase environment variables (NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY) are not configured in Vercel Project Settings -> Environment Variables. Add them and redeploy.',
+        },
+        { status: 503 }
       );
     }
 

@@ -15,8 +15,17 @@ export const SESSION_COOKIE_NAME = 'mytrack_session';
 
 let repoSingleton: LocalSqliteRepository | null = null;
 
+export function isServerlessRuntime(): boolean {
+  return Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+}
+
 export function getLocalRepo(): LocalSqliteRepository {
   if (!repoSingleton) {
+    if (isServerlessRuntime() && !process.env.MYTRACK_LOCAL_DB_PATH) {
+      throw new Error(
+        'Supabase environment variables (NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY) are missing in Vercel Project Settings -> Environment Variables. Add them and redeploy.'
+      );
+    }
     const dbPath = process.env.MYTRACK_LOCAL_DB_PATH || resolve(process.cwd(), '.local-data', 'mytrack.db');
     repoSingleton = new LocalSqliteRepository(dbPath);
   }
@@ -71,6 +80,10 @@ export async function getAuthenticatedUser(
       mode: 'supabase',
       accessToken: bearerToken,
     };
+  }
+
+  if (isServerlessRuntime() && !process.env.MYTRACK_LOCAL_DB_PATH) {
+    return null;
   }
 
   if (bearerToken) {

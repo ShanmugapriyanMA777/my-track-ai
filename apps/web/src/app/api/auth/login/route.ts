@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { signInSchema } from '@mytrack/validation';
 import { isSupabaseConfigured, signSessionToken, SupabaseUserRepository } from '@mytrack/api';
-import { getLocalRepo, getSupabaseServerClient, setLocalSessionCookie } from '@/lib/server-context';
+import { getLocalRepo, getSupabaseServerClient, isServerlessRuntime, setLocalSessionCookie } from '@/lib/server-context';
 import { checkRateLimit } from '@/lib/rate-limit';
 import { getClientIp, parseBoundedJson, verifySameOriginRequest } from '@/lib/security';
 
@@ -69,6 +69,16 @@ export async function POST(req: NextRequest) {
         profile,
         token: data.session?.access_token ?? null,
       });
+    }
+
+    if (isServerlessRuntime() && !process.env.MYTRACK_LOCAL_DB_PATH) {
+      return NextResponse.json(
+        {
+          error:
+            'Supabase environment variables (NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY) are not configured in Vercel Project Settings -> Environment Variables. Add them and redeploy.',
+        },
+        { status: 503 }
+      );
     }
 
     const result = getLocalRepo().signInLocal(parsed.data.email, parsed.data.password);

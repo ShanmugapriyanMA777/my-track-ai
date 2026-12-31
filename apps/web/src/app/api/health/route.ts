@@ -1,9 +1,10 @@
 import { NextResponse } from 'next/server';
 import { getIntegrationConfigStatus, isSupabaseConfigured, SupabaseUserRepository } from '@mytrack/api';
-import { getSupabaseServerClient } from '@/lib/server-context';
+import { getSupabaseServerClient, isServerlessRuntime } from '@/lib/server-context';
 
 export async function GET() {
   const status = getIntegrationConfigStatus();
+  const missingOnServerless = isServerlessRuntime() && !status.supabaseConfigured;
   let supabaseSchemaReady: boolean | null = null;
   if (isSupabaseConfigured()) {
     try {
@@ -16,9 +17,13 @@ export async function GET() {
   }
 
   return NextResponse.json({
-    ok: true,
+    ok: !missingOnServerless,
     service: 'mytrack-ai-web',
-    persistenceMode: status.supabaseConfigured ? 'supabase' : 'local-sqlite',
+    persistenceMode: status.supabaseConfigured
+      ? 'supabase'
+      : missingOnServerless
+        ? 'missing-supabase-env'
+        : 'local-sqlite',
     supabaseSchemaReady,
     automationMode: 'rule-based',
     integrationsConfigured: {
