@@ -1,4 +1,8 @@
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { NextConfig } from 'next';
+
+const MONOREPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 function getSupabaseConnectOrigins(): string[] {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -34,6 +38,7 @@ function buildContentSecurityPolicy(): string {
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
+  outputFileTracingRoot: MONOREPO_ROOT,
   transpilePackages: [
     '@mytrack/api',
     '@mytrack/business-logic',

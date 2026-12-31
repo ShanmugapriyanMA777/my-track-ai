@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
 
 const dbInstances = new Map<string, DatabaseSync>();
 
@@ -769,7 +770,11 @@ export function getLocalDatabase(customPath?: string): DatabaseSync {
   if (dbPath !== ':memory:') {
     mkdirSync(dirname(dbPath), { recursive: true });
   }
-  const db = new DatabaseSync(dbPath);
+  const sqliteModule = (
+    (process as NodeJS.Process & { getBuiltinModule?: (id: string) => unknown }).getBuiltinModule?.('node:sqlite') ??
+    createRequire(import.meta.url)('node:sqlite')
+  ) as typeof import('node:sqlite');
+  const db = new sqliteModule.DatabaseSync(dbPath);
   initSchema(db);
   dbInstances.set(dbPath, db);
   return db;

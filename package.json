@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "private": true,
   "description": "MyTrack AI — Your Life. Your Goals. One Intelligent Track.",
+  "engines": {
+    "node": "22.x"
+  },
   "workspaces": [
     "apps/*",
     "packages/*"
